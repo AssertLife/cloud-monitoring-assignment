@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite3*
+.pytest_cache/
+.env
+*.tfvars
+*.tfvars.json
+.terraform/
+*.tfstate*
+*.tfplan
+*.plan
+*.zip
+infra/crash*.log
+.DS_Store

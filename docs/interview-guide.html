@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Email Phishing Detector · Interview Guide</title>
+<style>
+:root{font:15px/1.5 system-ui,-apple-system,sans-serif;color:#182d25;background:#edf2ee}
+*{box-sizing:border-box}
+body{margin:0}
+.sheet{max-width:780px;margin:30px auto;padding:36px;background:#fff;border-radius:18px}
+header{background:#153c30;color:white;padding:24px 28px;border-radius:12px}
+h1{font-size:39px;line-height:1.07;letter-spacing:-.045em;margin:0 0 10px}
+header p{color:#d5e8dc;margin:0}
+h2{font-size:21px;letter-spacing:-.03em;margin:23px 0 6px}
+p{margin:7px 0}
+ol,ul{padding-left:22px;margin:9px 0}
+li{padding-left:3px;margin:.45rem 0}
+code{font: .82em ui-monospace,Menlo,monospace;background:#eef4ef;padding:.12em .3em;border-radius:3px;overflow-wrap:anywhere}
+.steps{margin-top:14px}
+.label{color:#456358;font-size:12px;font-weight:750;letter-spacing:.09em;text-transform:uppercase}
+.diagram{display:grid;grid-template-columns:1fr 1.35fr 1fr;gap:12px;align-items:stretch;margin:12px 0}
+.node{border:1px solid #c6dccf;background:#f2f8f4;padding:10px 13px;border-radius:8px}
+.node strong{display:block}
+.node small{display:block;color:#456358}
+.note{padding:11px 14px;border-left:4px solid #236149;background:#eef6f0;margin:16px 0}
+table{border-collapse:collapse;width:100%;margin-top:10px;font-size:.92rem}
+th,td{padding:7px 9px;text-align:left;vertical-align:top;border-bottom:1px solid #e0e9e3}
+th{color:#153c30;background:#eef6f0}
+footer{border-top:1px solid #dbe6de;margin-top:19px;padding-top:8px;color:#496357;font-size:.8rem}
+@media(max-width:600px){.sheet{margin:0;border-radius:0;padding:20px}.diagram{grid-template-columns:1fr}h1{font-size:32px}}
+@page{size:A4;margin:13mm}
+@media print{
+:root{font-size:11.4pt;background:white}
+.sheet{margin:0;padding:0;max-width:none;border-radius:0;break-after:page}
+.sheet:last-child{break-after:auto}
+header,.node,th,.note,code{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+header{padding:18px 22px}
+h1{font-size:32pt}
+h2{font-size:16pt}
+footer{margin-top:14px}
+}
+</style>
+</head>
+<body>
+<article class="sheet">
+<header><h1>Email phishing detector</h1><p>Live interview guide · application, deployment and monitoring</p></header>
+<section>
+<h2>From upload to stored result</h2>
+<p>The detector parses a text or MIME email, identifies configured warning signs and assigns a score. Browser scans save summaries in PostgreSQL. Either EC2 instance can retrieve a previous result.</p>
+<div class="diagram" aria-label="Requests flow from the operator through the load balancer to EC2 and then RDS">
+<div class="node"><strong>ALB →</strong><small>Operator IPv4 allowlist</small></div>
+<div class="node"><strong>Two EC2 instances →</strong><small>One Auto Scaling group, two Availability Zones</small></div>
+<div class="node"><strong>RDS PostgreSQL</strong><small>Private scan history</small></div>
+</div>
+</section>
+<section>
+<h2>Run the live demo</h2>
+<ol class="steps">
+<li><strong>Apply Terraform.</strong> Verify the AWS profile and operator IPv4, review the plan, then run <code>terraform -chdir=infra apply demo.tfplan</code>. RDS may be pre-provisioned.</li>
+<li><strong>Verify target health.</strong> In the target group, show both EC2 targets as healthy. In Auto Scaling, show their separate Availability Zones. Confirm <code>/readyz</code> through the ALB.</li>
+<li><strong>Scan both fixtures.</strong> Upload <code>samples/benign.txt</code> and <code>samples/suspicious.txt</code>. Open an earlier result in history and point out the mismatched link and disguised attachment.</li>
+<li><strong>Show CloudWatch.</strong> Run <code>python scripts/smoke.py "$URL" --instances 2</code>. Open the dashboard for traffic, response status, health, and CPU. Find the deliberate 404 in the application log stream.</li>
+<li><strong>Show replacement if time permits.</strong> End one healthy EC2 instance without reducing desired capacity. Confirm the ALB remains reachable and Auto Scaling restores two healthy targets.</li>
+<li><strong>Clean up.</strong> Save the evidence, run <code>terraform -chdir=infra destroy</code>, then verify the empty Terraform state and check AWS for remaining resources.</li>
+</ol>
+<p class="note">Basic EC2 CPU metrics arrive in five-minute periods. ALB request and status metrics can be sparse when no traffic is reaching the service.</p>
+</section>
+<footer>Operational commands and teardown checks are in docs/runbook.md.</footer>
+</article>
+<article class="sheet">
+<header><h1>Design decisions</h1><p>Failure isolation, security, and cost</p></header>
+<section>
+<h2>Explain the trade-offs</h2>
+<ul>
+<li><strong>Two web targets.</strong> Losing one app instance leaves one target available while Auto Scaling replaces it. A single-AZ database is the default cost trade-off. The optional Multi-AZ standby covers database Availability Zone failure.</li>
+<li><strong>Separate health signals.</strong> <code>/healthz</code> checks the app process. <code>/readyz</code> checks that the history table can be reached. Using database readiness for instance replacement could recycle both healthy processes during an RDS outage.</li>
+<li><strong>Restrict network access.</strong> The ALB accepts the operator's IPv4 address. The EC2 security group accepts app traffic from the ALB, and RDS accepts PostgreSQL from EC2. The optional ACM path provides public HTTPS.</li>
+<li><strong>Scope AWS permissions.</strong> The instance role reads deployment artifacts and one managed database credential, and writes to a specific log group. A production deployment would use separate PostgreSQL migration and CRUD roles.</li>
+<li><strong>Keep scanning offline.</strong> Scoring uses local rules. The app does not open links or execute files. History contains summaries and timestamps. Heuristic checks can miss sophisticated phishing and flag ordinary messages.</li>
+</ul>
+</section>
+<section>
+<h2>Read the failure signal</h2>
+<table>
+<thead><tr><th>Observed signal</th><th>Look next</th></tr></thead>
+<tbody>
+<tr><td>Healthy targets drop</td><td>Target reason code, Auto Scaling activity, and instance bootstrap logs.</td></tr>
+<tr><td>Target 5xx increases</td><td>Per-instance request logs, request ID, and <code>/readyz</code>.</td></tr>
+<tr><td>ALB 5xx increases</td><td>Healthy targets, target connectivity, deregistration, and timeouts.</td></tr>
+<tr><td>Latency or CPU rises</td><td>p95 response time, request volume, T3 credits, and RDS connections.</td></tr>
+</tbody>
+</table>
+</section>
+<p class="note">Use synthetic emails during the demo. The default HTTP listener is scoped to one IPv4 address. Confirm the account plan and available credits before provisioning.</p>
+<footer>Cloud Monitoring Engineer · Interview notes</footer>
+</article>
+</body>
+</html>

@@ -1,0 +1,5 @@
+From: Sample Team <team@example.org>
+Subject: Notes for Thursday
+
+The meeting starts at 10:00. Here is the reference:
+https://example.org/meeting-notes

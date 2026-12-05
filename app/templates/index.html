@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block content %}
+<header class="hero">
+  <h1>Email phishing detector</h1>
+  <p>Scan an email for suspicious links, sender addresses, wording, and attachments.</p>
+</header>
+<div class="grid">
+  <div class="primary">
+    <section class="panel upload">
+      <h2>Scan an email</h2>
+      <form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label for="email">Email file <span>.txt or .eml · up to 1 MiB</span></label>
+        <input type="file" id="email" name="email" accept=".txt,.eml" required>
+        <button type="submit">Run scan</button>
+      </form>
+      <p class="hint">History keeps scan summaries. Email content and attachments are discarded after analysis.</p>
+    </section>
+    {% if result %}
+    <section class="panel result" id="result" aria-labelledby="summary">
+      {% set tone = 'high' if result.score >= 55 else 'medium' if result.score >= 25 else 'low' %}
+      <div class="result-header">
+        <div>
+          <h2 id="summary">{{ result.verdict }}</h2>
+          <p>{{ result.attachment_count }} attachment{% if result.attachment_count != 1 %}s{% endif %} checked · {{ result.scanned_at }}</p>
+        </div>
+        <div class="score {{ tone }}">{{ result.score }}<small>/100</small></div>
+      </div>
+      <h3>Detected indicators</h3>
+      {% if result.indicators %}
+      <ul class="indicators">
+        {% for item in result.indicators %}
+        <li><span class="points">+{{ item.points }}</span><span>{{ item.description }}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p>No configured indicators detected.</p>
+      {% endif %}
+      <p class="hint">The score is heuristic. A low score gives limited assurance about an email’s safety.</p>
+    </section>
+    {% endif %}
+  </div>
+  <aside class="panel history" aria-labelledby="history-title">
+    <h2 id="history-title">Scan history</h2>
+    <p class="hint">The latest 20 scans from this browser.</p>
+    {% if history %}
+    <ul>
+      {% for item in history %}
+      <li><a href="{{ url_for('index', scan=item.id) }}#result"{% if result and result.id == item.id %} aria-current="true"{% endif %}>
+        <span><strong>{{ item.verdict }}</strong><small>{{ item.scanned_at }}</small></span>
+        <span class="history-score">{{ item.score }}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">Your scans will appear here.</p>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

@@ -1,0 +1,18 @@
+From: PayPal Notices <notice@paypa1.example>
+Reply-To: Support <support@example.net>
+Subject: Urgent account review
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="sample-boundary"
+
+--sample-boundary
+Content-Type: text/html; charset=utf-8
+
+<p>Act now to verify your password.</p>
+<a href="http://192.0.2.42/check">https://paypal.com/security</a>
+--sample-boundary
+Content-Type: application/octet-stream; name="notice.pdf.exe"
+Content-Disposition: attachment; filename="notice.pdf.exe"
+Content-Transfer-Encoding: base64
+
+VGhpcyBpcyBhIGhhcm1sZXNzIHRleHQgZml4dHVyZS4K
+--sample-boundary--

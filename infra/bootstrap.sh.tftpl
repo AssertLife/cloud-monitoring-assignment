@@ -1,0 +1,69 @@
+#!/bin/bash
+set -Eeuo pipefail
+trap 'echo "Detector bootstrap failed at line $LINENO" >&2' ERR
+
+dnf -y install amazon-cloudwatch-agent awscli-2 python3.11 python3.11-pip unzip
+install -d -m 0755 /opt/detector /var/log/detector
+touch /var/log/detector/application.log
+
+cat > /opt/aws/amazon-cloudwatch-agent/etc/detector.json <<'JSON'
+{
+  "agent": {"region": "${region}"},
+  "logs": {"logs_collected": {"files": {"collect_list": [
+    {"file_path": "/var/log/detector/application.log", "log_group_name": "${log_group}", "log_stream_name": "{instance_id}/app", "timezone": "UTC"},
+    {"file_path": "/var/log/cloud-init-output.log", "log_group_name": "${log_group}", "log_stream_name": "{instance_id}/bootstrap", "timezone": "UTC"}
+  ]}}}
+}
+JSON
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/detector.json
+
+getent passwd detector >/dev/null || useradd --system --no-create-home --shell /sbin/nologin detector
+chown detector:detector /var/log/detector/application.log
+for attempt in {1..6}; do
+  if aws s3 cp '${release_uri}' /tmp/detector.zip --region '${region}' --only-show-errors; then
+    break
+  fi
+  sleep 10
+done
+echo '${release_sha}  /tmp/detector.zip' | sha256sum --check
+unzip -o /tmp/detector.zip -d /opt/detector
+curl -fSL --retry 4 --max-time 30 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem -o /opt/detector/rds-ca.pem
+python3.11 -m venv /opt/detector/venv
+/opt/detector/venv/bin/pip install --disable-pip-version-check --only-binary=:all: -r /opt/detector/requirements.txt
+
+cat > /etc/systemd/system/detector.service <<'UNIT'
+[Unit]
+Description=Email phishing detector
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=detector
+Group=detector
+WorkingDirectory=/opt/detector
+Environment=AWS_REGION=${region}
+Environment=DB_SECRET_ARN=${db_secret_arn}
+Environment=DB_HOST=${db_host}
+Environment=DB_NAME=${db_name}
+Environment=DB_CA_FILE=/opt/detector/rds-ca.pem
+Environment=SECURE_COOKIE=${secure_cookie}
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/opt/detector/venv/bin/flask --app app.web:create_app init-db
+ExecStart=/opt/detector/venv/bin/gunicorn --bind 0.0.0.0:${app_port} --workers 2 --timeout 20 --error-logfile - app.web:create_app()
+StandardOutput=append:/var/log/detector/application.log
+StandardError=append:/var/log/detector/application.log
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now detector.service
