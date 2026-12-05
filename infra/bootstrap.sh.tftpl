@@ -17,7 +17,7 @@ cat > /opt/aws/amazon-cloudwatch-agent/etc/detector.json <<'JSON'
 JSON
 /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/detector.json
 
-getent passwd detector >/dev/null || useradd --system --no-create-home --shell /sbin/nologin detector
+getent passwd detector >/dev/null || useradd --system --no-create-home --home-dir /opt/detector --shell /sbin/nologin detector
 chown detector:detector /var/log/detector/application.log
 for attempt in {1..6}; do
   if aws s3 cp '${release_uri}' /tmp/detector.zip --region '${region}' --only-show-errors; then
