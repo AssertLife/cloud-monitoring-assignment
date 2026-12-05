@@ -1,11 +1,11 @@
 variable "region" {
-  description = "AWS Region for all resources and any optional ACM certificate."
+  description = "Use the AWS Region assigned to your project."
   type        = string
   default     = "us-east-1"
 }
 
 variable "assignment_account_id" {
-  description = "12-digit ID of the verified assignment-only AWS account."
+  description = "The 12-digit AWS account ID for this assignment."
   type        = string
   validation {
     condition     = can(regex("^[0-9]{12}$", var.assignment_account_id))
@@ -14,7 +14,7 @@ variable "assignment_account_id" {
 }
 
 variable "operator_cidr" {
-  description = "Operator's current public IPv4 address with /32; ALB access is limited to it."
+  description = "Your current public IPv4 address with /32. Only this address can reach the ALB."
   type        = string
   validation {
     condition     = can(cidrnetmask(var.operator_cidr)) && endswith(var.operator_cidr, "/32")
@@ -23,19 +23,19 @@ variable "operator_cidr" {
 }
 
 variable "acm_certificate_arn" {
-  description = "Optional issued ACM certificate ARN for HTTPS. Use the certificate's DNS name for the ALB."
+  description = "To use HTTPS, enter an issued ACM certificate ARN from the same Region."
   type        = string
   default     = ""
 }
 
 variable "db_multi_az" {
-  description = "Enable an RDS standby in another AZ if the account and demo budget allow it."
+  description = "Add an RDS standby in another zone if the account and budget allow it."
   type        = bool
   default     = false
 }
 
 variable "db_instance_class" {
-  description = "RDS PostgreSQL instance class available to the assignment account."
+  description = "A PostgreSQL instance class available in the assignment account."
   type        = string
   default     = "db.t4g.micro"
 }

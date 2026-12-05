@@ -1,4 +1,4 @@
-"""Web interface for the detector and history."""
+"""Upload an email, show the result, and keep scan history."""
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -46,7 +46,7 @@ def create_app(config=None):
     @app.cli.command("init-db")
     def init_db():
         store.initialize()
-        print("Scan history table is ready.")
+        print("Scan history is ready.")
 
     @app.before_request
     def start_timer():
@@ -94,10 +94,10 @@ def create_app(config=None):
         result = None
         if selected_id:
             if not SCAN_ID_PATTERN.fullmatch(selected_id):
-                abort(404)
+                abort(404, description="This scan is unavailable in this browser.")
             result = store.get(owner(token), selected_id)
             if result is None:
-                abort(404)
+                abort(404, description="This scan is unavailable in this browser.")
         response = app.make_response(render_template("index.html", csrf=csrf(token),
                                                      result=result, history=history))
         if not cookie():
@@ -110,10 +110,10 @@ def create_app(config=None):
         token = cookie()
         supplied_csrf = request.form.get("csrf", "")
         if not token or not TOKEN_PATTERN.fullmatch(supplied_csrf) or not hmac.compare_digest(csrf(token), supplied_csrf):
-            abort(403, description="Open the home page again to start a scan.")
+            abort(403, description="Reopen the detector and try the upload again.")
         uploaded = request.files.get("email")
         if not uploaded or not uploaded.filename.lower().endswith((".txt", ".eml")):
-            abort(400, description="Choose a .txt or .eml file.")
+            abort(400, description="Choose a file ending in .txt or .eml.")
         try:
             result = scan(uploaded.stream.read(MAX_EMAIL_BYTES + 1), app.config["TRUSTED_DOMAINS"])
         except ValueError as exc:
@@ -141,6 +141,6 @@ def create_app(config=None):
     @app.errorhandler(Exception)
     def server_error(exc):
         g.error_type = type(exc).__name__
-        return render_template("error.html", code=500, message="The scan service encountered an error."), 500
+        return render_template("error.html", code=500, message="Something went wrong while opening the detector or saving the scan. Try again."), 500
 
     return app

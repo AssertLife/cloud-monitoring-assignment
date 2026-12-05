@@ -2,7 +2,7 @@
 {% block content %}
 <header class="hero">
   <h1>Email phishing detector</h1>
-  <p>Scan an email for suspicious links, sender addresses, wording, and attachments.</p>
+  <p>Upload an email to check the sender, links, wording, and attachments.</p>
 </header>
 <div class="grid">
   <div class="primary">
@@ -14,7 +14,7 @@
         <input type="file" id="email" name="email" accept=".txt,.eml" required>
         <button type="submit">Run scan</button>
       </form>
-      <p class="hint">History keeps scan summaries. Email content and attachments are discarded after analysis.</p>
+      <p class="hint">The scan history saves the result. The email and its attachments are discarded after the scan.</p>
     </section>
     {% if result %}
     <section class="panel result" id="result" aria-labelledby="summary">
@@ -26,7 +26,7 @@
         </div>
         <div class="score {{ tone }}">{{ result.score }}<small>/100</small></div>
       </div>
-      <h3>Detected indicators</h3>
+      <h3>What the scan found</h3>
       {% if result.indicators %}
       <ul class="indicators">
         {% for item in result.indicators %}
@@ -34,15 +34,15 @@
         {% endfor %}
       </ul>
       {% else %}
-      <p>No configured indicators detected.</p>
+      <p>No warning signs found by this scan.</p>
       {% endif %}
-      <p class="hint">The score is heuristic. A low score gives limited assurance about an email’s safety.</p>
+      <p class="hint">The score comes from rules. Even with a low score, double-check a message that feels off.</p>
     </section>
     {% endif %}
   </div>
   <aside class="panel history" aria-labelledby="history-title">
     <h2 id="history-title">Scan history</h2>
-    <p class="hint">The latest 20 scans from this browser.</p>
+    <p class="hint">Your last 20 scans in this browser.</p>
     {% if history %}
     <ul>
       {% for item in history %}
@@ -53,7 +53,7 @@
       {% endfor %}
     </ul>
     {% else %}
-    <p class="empty">Your scans will appear here.</p>
+    <p class="empty">No scans yet.</p>
     {% endif %}
   </aside>
 </div>

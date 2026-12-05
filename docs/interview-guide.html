@@ -44,46 +44,46 @@ footer{margin-top:14px}
 </head>
 <body>
 <article class="sheet">
-<header><h1>Email phishing detector</h1><p>Live interview guide · application, deployment and monitoring</p></header>
+<header><h1>Email phishing detector</h1><p>What to show in the live demo</p></header>
 <section>
-<h2>From upload to stored result</h2>
-<p>The detector parses a text or MIME email, identifies configured warning signs and assigns a score. Browser scans save summaries in PostgreSQL. Either EC2 instance can retrieve a previous result.</p>
+<h2>What happens when you upload an email</h2>
+<p>The detector checks the sender, links, wording, and files. It shows what it found and gives the email a score. Both EC2 servers use the same PostgreSQL history, so either one can reopen a scan.</p>
 <div class="diagram" aria-label="Requests flow from the operator through the load balancer to EC2 and then RDS">
 <div class="node"><strong>ALB →</strong><small>Operator IPv4 allowlist</small></div>
-<div class="node"><strong>Two EC2 instances →</strong><small>One Auto Scaling group, two Availability Zones</small></div>
+<div class="node"><strong>Two EC2 instances →</strong><small>Two Availability Zones, one Auto Scaling group</small></div>
 <div class="node"><strong>RDS PostgreSQL</strong><small>Private scan history</small></div>
 </div>
 </section>
 <section>
 <h2>Run the live demo</h2>
 <ol class="steps">
-<li><strong>Apply Terraform.</strong> Verify the AWS profile and operator IPv4, review the plan, then run <code>terraform -chdir=infra apply demo.tfplan</code>. RDS may be pre-provisioned.</li>
-<li><strong>Verify target health.</strong> In the target group, show both EC2 targets as healthy. In Auto Scaling, show their separate Availability Zones. Confirm <code>/readyz</code> through the ALB.</li>
-<li><strong>Scan both fixtures.</strong> Upload <code>samples/benign.txt</code> and <code>samples/suspicious.txt</code>. Open an earlier result in history and point out the mismatched link and disguised attachment.</li>
-<li><strong>Show CloudWatch.</strong> Run <code>python scripts/smoke.py "$URL" --instances 2</code>. Open the dashboard for traffic, response status, health, and CPU. Find the deliberate 404 in the application log stream.</li>
-<li><strong>Show replacement if time permits.</strong> End one healthy EC2 instance without reducing desired capacity. Confirm the ALB remains reachable and Auto Scaling restores two healthy targets.</li>
-<li><strong>Clean up.</strong> Save the evidence, run <code>terraform -chdir=infra destroy</code>, then verify the empty Terraform state and check AWS for remaining resources.</li>
+<li><strong>Apply Terraform.</strong> Check the AWS profile and your public IP. Review the plan, then run <code>terraform -chdir=infra apply demo.tfplan</code>. Start RDS ahead of time if needed.</li>
+<li><strong>Check both targets.</strong> Show two healthy targets in the ALB and two zones in Auto Scaling. Open <code>/readyz</code> through the ALB.</li>
+<li><strong>Scan both sample emails.</strong> Upload <code>samples/benign.txt</code> and <code>samples/suspicious.txt</code>. Open a scan from history. Point out the link that goes to a different domain and the file ending in .pdf.exe.</li>
+<li><strong>Open CloudWatch.</strong> Run <code>python scripts/smoke.py "$URL" --instances 2</code>. Show requests, HTTP status codes, target health, and CPU. Find the test’s 404 in the app logs.</li>
+<li><strong>If there’s time, show a replacement.</strong> Keep the desired count at two and terminate one demo instance. Check that the ALB still responds and wait for two healthy targets again.</li>
+<li><strong>Clean up.</strong> Save the screenshots, run <code>terraform -chdir=infra destroy</code>, then verify the empty Terraform state and check AWS for remaining resources.</li>
 </ol>
-<p class="note">Basic EC2 CPU metrics arrive in five-minute periods. ALB request and status metrics can be sparse when no traffic is reaching the service.</p>
+<p class="note">Give basic EC2 CPU metrics five minutes. If the ALB is idle, the request graphs can have gaps.</p>
 </section>
-<footer>Operational commands and teardown checks are in docs/runbook.md.</footer>
+<footer>See docs/runbook.md for the commands and cleanup checks.</footer>
 </article>
 <article class="sheet">
-<header><h1>Design decisions</h1><p>Failure isolation, security, and cost</p></header>
+<header><h1>Design decisions</h1><p>Why the app is set up this way</p></header>
 <section>
-<h2>Explain the trade-offs</h2>
+<h2>What to explain</h2>
 <ul>
-<li><strong>Two web targets.</strong> Losing one app instance leaves one target available while Auto Scaling replaces it. A single-AZ database is the default cost trade-off. The optional Multi-AZ standby covers database Availability Zone failure.</li>
-<li><strong>Separate health signals.</strong> <code>/healthz</code> checks the app process. <code>/readyz</code> checks that the history table can be reached. Using database readiness for instance replacement could recycle both healthy processes during an RDS outage.</li>
-<li><strong>Restrict network access.</strong> The ALB accepts the operator's IPv4 address. The EC2 security group accepts app traffic from the ALB, and RDS accepts PostgreSQL from EC2. The optional ACM path provides public HTTPS.</li>
-<li><strong>Scope AWS permissions.</strong> The instance role reads deployment artifacts and one managed database credential, and writes to a specific log group. A production deployment would use separate PostgreSQL migration and CRUD roles.</li>
-<li><strong>Keep scanning offline.</strong> Scoring uses local rules. The app does not open links or execute files. History contains summaries and timestamps. Heuristic checks can miss sophisticated phishing and flag ordinary messages.</li>
+<li><strong>Two web targets.</strong> If one server goes down, the other can keep serving requests while Auto Scaling brings up a replacement. The demo uses one RDS zone to keep cost down. Multi-AZ adds a standby.</li>
+<li><strong>Separate health signals.</strong> <code>/healthz</code> checks the app process. <code>/readyz</code> checks access to the history table. If RDS goes down, replacing both web servers would leave the same database problem.</li>
+<li><strong>Keep access limited.</strong> The ALB accepts your public IPv4. EC2 takes app traffic from the ALB. RDS takes database traffic from EC2. An ACM certificate enables HTTPS on the public side.</li>
+<li><strong>Limit what EC2 can do.</strong> The instance role can read the app release and one database secret, and write to one log group. For production, use a database user with only the permissions the app needs.</li>
+<li><strong>Keep scanning offline.</strong> The app checks links and attachments without following or running them. History keeps the result and time. The score is a guide and can miss a phishing email or flag a normal one.</li>
 </ul>
 </section>
 <section>
-<h2>Read the failure signal</h2>
+<h2>What to check when something breaks</h2>
 <table>
-<thead><tr><th>Observed signal</th><th>Look next</th></tr></thead>
+<thead><tr><th>What you see</th><th>Where to look</th></tr></thead>
 <tbody>
 <tr><td>Healthy targets drop</td><td>Target reason code, Auto Scaling activity, and instance bootstrap logs.</td></tr>
 <tr><td>Target 5xx increases</td><td>Per-instance request logs, request ID, and <code>/readyz</code>.</td></tr>
@@ -92,7 +92,7 @@ footer{margin-top:14px}
 </tbody>
 </table>
 </section>
-<p class="note">Use synthetic emails during the demo. The default HTTP listener is scoped to one IPv4 address. Confirm the account plan and available credits before provisioning.</p>
+<p class="note">Use the sample emails. The default HTTP listener allows one IPv4 address. Check the plan and available credit before you start.</p>
 <footer>Cloud Monitoring Engineer · Interview notes</footer>
 </article>
 </body>

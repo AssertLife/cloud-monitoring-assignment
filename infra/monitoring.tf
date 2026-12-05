@@ -12,7 +12,7 @@ locals {
 
 resource "aws_cloudwatch_metric_alarm" "capacity" {
   alarm_name          = "${local.name}-fewer-than-two-healthy"
-  alarm_description   = "Check target health reason codes, ASG activity and per-instance bootstrap logs."
+  alarm_description   = "Check the ALB health reason, Auto Scaling activity, and the instance's startup log."
   namespace           = "AWS/ApplicationELB"
   metric_name         = "HealthyHostCount"
   dimensions          = local.target_dims
@@ -30,7 +30,7 @@ resource "aws_cloudwatch_metric_alarm" "errors" {
     alb    = { metric = "HTTPCode_ELB_5XX_Count", dimensions = local.alb_dim }
   }
   alarm_name          = "${local.name}-${each.key}-5xx"
-  alarm_description   = "Inspect ALB metrics, /readyz and the application request logs."
+  alarm_description   = "Check where the 5xx came from, then look at /readyz and the app logs."
   namespace           = "AWS/ApplicationELB"
   metric_name         = each.value.metric
   dimensions          = each.value.dimensions
@@ -50,7 +50,7 @@ resource "aws_cloudwatch_dashboard" "demo" {
       {
         type = "metric", x = 0, y = 0, width = 12, height = 6
         properties = {
-          title = "Healthy targets and Auto Scaling capacity", region = var.region, period = 60, view = "timeSeries"
+          title = "Healthy ALB targets and EC2 capacity", region = var.region, period = 60, view = "timeSeries"
           metrics = [
             ["AWS/ApplicationELB", "HealthyHostCount", "LoadBalancer", local.alb_dim.LoadBalancer, "TargetGroup", local.target_dims.TargetGroup, { stat = "Minimum" }],
             ["AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName", aws_autoscaling_group.app.name, { stat = "Average" }],
@@ -62,7 +62,7 @@ resource "aws_cloudwatch_dashboard" "demo" {
       {
         type = "metric", x = 12, y = 0, width = 12, height = 6
         properties = {
-          title = "EC2 CPU utilization (ASG average and max)", region = var.region, period = 300, view = "timeSeries"
+          title = "EC2 CPU use across the group", region = var.region, period = 300, view = "timeSeries"
           metrics = [
             ["AWS/EC2", "CPUUtilization", "AutoScalingGroupName", aws_autoscaling_group.app.name, { stat = "Average", label = "Average CPU" }],
             ["AWS/EC2", "CPUUtilization", "AutoScalingGroupName", aws_autoscaling_group.app.name, { stat = "Maximum", label = "Maximum CPU" }]
@@ -73,7 +73,7 @@ resource "aws_cloudwatch_dashboard" "demo" {
       {
         type = "metric", x = 0, y = 6, width = 12, height = 6
         properties = {
-          title = "Routed requests, success and redirects", region = var.region, period = 60, stat = "Sum"
+          title = "Requests, successes, and redirects", region = var.region, period = 60, stat = "Sum"
           metrics = [
             ["AWS/ApplicationELB", "RequestCount", "LoadBalancer", local.alb_dim.LoadBalancer],
             ["AWS/ApplicationELB", "HTTPCode_Target_2XX_Count", "LoadBalancer", local.alb_dim.LoadBalancer, "TargetGroup", local.target_dims.TargetGroup],
@@ -84,7 +84,7 @@ resource "aws_cloudwatch_dashboard" "demo" {
       {
         type = "metric", x = 12, y = 6, width = 12, height = 6
         properties = {
-          title = "Failures by source and status class", region = var.region, period = 60, stat = "Sum"
+          title = "HTTP errors from the ALB and app", region = var.region, period = 60, stat = "Sum"
           metrics = [
             ["AWS/ApplicationELB", "HTTPCode_Target_4XX_Count", "LoadBalancer", local.alb_dim.LoadBalancer, "TargetGroup", local.target_dims.TargetGroup],
             ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", local.alb_dim.LoadBalancer, "TargetGroup", local.target_dims.TargetGroup],
@@ -96,7 +96,7 @@ resource "aws_cloudwatch_dashboard" "demo" {
       {
         type = "metric", x = 0, y = 12, width = 12, height = 6
         properties = {
-          title = "ALB target response time (p95)", region = var.region, period = 60, stat = "p95"
+          title = "Target response time (p95)", region = var.region, period = 60, stat = "p95"
           metrics = [
             ["AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer", local.alb_dim.LoadBalancer, "TargetGroup", local.target_dims.TargetGroup]
           ]

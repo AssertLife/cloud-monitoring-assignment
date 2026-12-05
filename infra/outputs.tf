@@ -4,7 +4,7 @@ output "alb_dns" {
 
 output "demo_url" {
   value       = local.uses_https ? "https://<certificate-dns-name>" : "http://${aws_lb.public.dns_name}"
-  description = "For HTTPS, create the protected DNS record pointing to alb_dns before opening the site."
+  description = "For HTTPS, point the certificate's DNS name at alb_dns and open that name."
 }
 
 output "target_group_arn" {

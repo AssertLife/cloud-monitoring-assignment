@@ -1,4 +1,4 @@
-"""Analyze supplied message bytes offline. No URLs or attachments are opened."""
+"""Check a .txt or .eml file for signs of phishing. The scan runs offline."""
 import argparse
 from dataclasses import asdict, dataclass
 from difflib import SequenceMatcher
@@ -21,24 +21,24 @@ ACTIVE_SUFFIXES = {"exe", "scr", "bat", "cmd", "ps1", "vbs", "js", "hta", "lnk",
                    "msi", "iso", "html", "htm", "docm", "xlsm", "pptm"}
 ARCHIVE_SUFFIXES = {"zip", "rar", "7z", "gz"}
 RULES = {
-    "ip_link": (35, "A link uses a numeric IP address."),
-    "uncommon_tld": (15, "A link uses a suffix on the uncommon-domain watchlist."),
+    "ip_link": (35, "A link goes straight to a numeric IP address."),
+    "uncommon_tld": (15, "A link uses a domain suffix on the watchlist."),
     "short_link": (15, "A link uses a URL shortener."),
-    "idn_link": (20, "A link contains an internationalized domain label."),
-    "http_link": (10, "A link uses unencrypted HTTP."),
-    "link_userinfo": (25, "A link contains user information before its host."),
-    "link_mismatch": (35, "A displayed link domain differs from the actual destination."),
-    "lookalike_link": (25, "A link domain resembles a configured trusted domain."),
-    "lookalike_sender": (40, "The sender domain resembles a configured trusted domain."),
-    "idn_sender": (20, "The sender uses an internationalized domain label."),
-    "reply_mismatch": (15, "The Reply-To domain differs from the From domain."),
-    "embedded_form": (25, "HTML content contains a form."),
-    "urgency": (15, "The wording creates urgency or threatens account suspension."),
-    "credentials": (30, "The wording asks for credentials or sensitive information."),
-    "payment": (25, "The wording asks for a transfer, gift card, or changed payment details."),
-    "active_attachment": (40, "An attachment has an active file type or executable signature."),
-    "archive_attachment": (10, "An attachment appears to be an archive."),
-    "double_extension": (15, "An attachment disguises an active suffix behind a document or image suffix."),
+    "idn_link": (20, "A link uses an internationalized domain name. Look closely at the spelling."),
+    "http_link": (10, "A link uses HTTP without encryption."),
+    "link_userinfo": (25, "A link puts user information before the actual host."),
+    "link_mismatch": (35, "The link shows one domain and goes to another."),
+    "lookalike_link": (25, "A link looks like it belongs to a trusted domain."),
+    "lookalike_sender": (40, "The sender's domain looks similar to a trusted one."),
+    "idn_sender": (20, "The sender uses an internationalized domain name."),
+    "reply_mismatch": (15, "A reply would go to a different domain from the sender's."),
+    "embedded_form": (25, "The email includes a form."),
+    "urgency": (15, "The message pressures you to act quickly or says your account may be suspended."),
+    "credentials": (30, "The message asks for login details or other sensitive information."),
+    "payment": (25, "The message asks for a transfer, gift cards, or a change to payment details."),
+    "active_attachment": (40, "An attachment has a file type or signature that can indicate runnable code."),
+    "archive_attachment": (10, "An attachment looks like a compressed archive."),
+    "double_extension": (15, "An attachment ends in two extensions, like .pdf.exe."),
 }
 WORDING = {
     "urgency": r"\b(urgent|act now|immediately|within 24 hours|account (?:will be |has been )?(?:closed|suspended))\b",
@@ -209,7 +209,7 @@ def attachment_indicators(part):
 
 
 def message_parts(part):
-    # Stop at attached messages or multipart attachments. Treat the container as one file.
+    # Count an attached email as one file. Its contents belong to that attachment.
     if part.get_filename() or part.get_content_disposition() == "attachment":
         yield part, True
     elif part.is_multipart():
@@ -221,7 +221,7 @@ def message_parts(part):
 
 def scan(raw, trusted_domains=DEFAULT_TRUSTED_DOMAINS):
     if not raw.strip() or len(raw) > MAX_EMAIL_BYTES or b"\0" in raw:
-        raise ValueError("Provide a non-empty text or .eml file up to 1 MiB.")
+        raise ValueError("Choose a non-empty text or .eml file up to 1 MiB.")
     trusted = tuple(filter(None, (normalize_host(item.strip()) for item in trusted_domains.split(","))))
     try:
         message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -254,7 +254,7 @@ def scan(raw, trusted_domains=DEFAULT_TRUSTED_DOMAINS):
             elif part.get_content_type() == "text/plain":
                 text.append(content_text(part))
     except (RecursionError, ValueError, AssertionError, IndexError) as exc:
-        raise ValueError("The email structure could not be processed.") from exc
+        raise ValueError("Couldn't read this email. Try exporting it again as a .txt or .eml file.") from exc
 
     body = "\n".join(text)
     urls.extend((match.group(), "") for match in URL.finditer(body))
@@ -275,13 +275,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", help="Path to a .txt or .eml file")
     parser.add_argument("--trusted-domains", default=DEFAULT_TRUSTED_DOMAINS)
-    parser.add_argument("--json", action="store_true", help="Print a machine-readable report")
+    parser.add_argument("--json", action="store_true", help="Print the result as JSON")
     args = parser.parse_args()
     try:
         with open(args.file, "rb") as stream:
             result = scan(stream.read(MAX_EMAIL_BYTES + 1), args.trusted_domains)
     except (OSError, ValueError) as exc:
-        print(f"Scan failed: {exc}", file=sys.stderr)
+        print(f"Couldn't scan the file. {exc}", file=sys.stderr)
         return 2
     if args.json:
         print(json.dumps(asdict(result), indent=2))
@@ -290,7 +290,7 @@ def main():
         for indicator in result.indicators:
             print(f"+{indicator['points']:2}  {indicator['description']}")
         if not result.indicators:
-            print("No configured indicators detected.")
+            print("No warning signs found by this scan.")
     return 0
 
 

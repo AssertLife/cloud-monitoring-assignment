@@ -1,4 +1,4 @@
-"""Exercise the detector over HTTP using the repository's synthetic samples."""
+"""Send the two sample emails through the web app and check the results."""
 import argparse
 from html.parser import HTMLParser
 from http.cookiejar import CookieJar
@@ -50,7 +50,7 @@ def run(base, instances):
         parser = FormToken()
         parser.feed(home.decode())
         if not parser.value:
-            raise RuntimeError("Upload token missing")
+            raise RuntimeError("The scan form is missing its upload token.")
         boundary = uuid.uuid4().hex
         prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="csrf"\r\n\r\n'
                   f'{parser.value}\r\n--{boundary}\r\nContent-Disposition: form-data; name="email"; '
@@ -64,9 +64,9 @@ def run(base, instances):
         print(f"{filename}: {verdict.decode()}")
     _, history = request(browser, base + "/")
     if b"Low risk" not in history or b"Likely phishing" not in history:
-        raise RuntimeError("History did not preserve both scans.")
+        raise RuntimeError("Both scans should show up in history.")
     request(build_opener(), scan_url, expected=404)
-    print("History reload and cross-browser isolation passed (including a deliberate 404).")
+    print("Both results stayed in history. A fresh session got the expected 404.")
 
 
 if __name__ == "__main__":

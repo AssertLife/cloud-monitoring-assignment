@@ -1,4 +1,4 @@
-"""Persist scan summaries in SQLite locally or PostgreSQL on AWS."""
+"""Save scan summaries to SQLite locally or PostgreSQL on AWS."""
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -66,7 +66,7 @@ class ScanStore:
                     client_encoding="UTF8", options="-c statement_timeout=3000",
                 )
             except psycopg.OperationalError as exc:
-                # libpq may omit SQLSTATE on connection startup. Refresh only on an auth failure.
+                # libpq can leave SQLSTATE blank here. Refresh the secret only if login failed.
                 if attempt or "password authentication failed" not in str(exc).lower():
                     raise
                 self._cache_expiry = 0

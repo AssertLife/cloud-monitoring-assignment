@@ -1,33 +1,33 @@
-# AWS deployment and live demo
+# Deploy and demo the detector
 
-Run from the repository root. Use AWS CLI 2.41 or later, Terraform, Python 3.11+, and a normal browser. For a new assignment account, start with `aws signup --profile assignment` and finish signup in your browser. For an existing assignment project, use `aws login --profile assignment`. These commands create a short-lived CLI session. The EC2 runtime role is provisioned separately. [AWS project signup and CLI login](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html)
+Run the commands from the project folder. Have AWS CLI 2.41 or later, Terraform, Python 3.11+, and a browser ready. If you still need an account, run `aws signup --profile assignment`. If the project already exists, run `aws login --profile assignment` and choose it in the browser. This gives the CLI a short-lived session. Terraform creates the separate role used by EC2. [AWS project signup and CLI login](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html)
 
 ## Before the interview
 
-1. Confirm the assignment account is on the Free plan, the expected credit is available, and the target region permits the planned EC2, ALB, RDS and Secrets Manager operations. If AWS asks for payment information or a paid upgrade, confirm the signup path with the recruiter first. AWS says the new signup flow can request payment information. [AWS signup](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html)
-2. Check the account, note the region and create machine-local settings. Use your actual current public IPv4 and include `/32`. If the interview network changes, update this value and apply.
+1. Check that the account is on the Free plan and has enough credit. Check that the project region allows EC2, ALB, RDS, and Secrets Manager. If signup asks for payment information or an upgrade, check with the recruiter first. [AWS signup](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html)
+2. Check which account and region the CLI is using. Copy the example settings and use your current public IPv4 with `/32`. Update it and reapply if you change networks.
    ```sh
    export AWS_PROFILE=assignment
    aws configure get region
    aws sts get-caller-identity
    cp infra/terraform.tfvars.example infra/terraform.tfvars
    ```
-3. Edit `infra/terraform.tfvars` with the verified account ID, project region, and IP. An AWS Free project may only allow resources in its assigned region. Export that same value as `AWS_REGION` for the AWS CLI commands below. The Terraform AWS provider refuses to manage a different account. Leave `db_multi_az = false` unless the standby is within the Free plan and time budget. Review the live plan before applying and keep the same account, region, and local Terraform state throughout.
+3. Put the account ID, project region, and IP in `infra/terraform.tfvars`. Use that same region as `AWS_REGION` for the CLI commands below. Terraform checks the account ID before doing anything in AWS. Keep `db_multi_az = false` for the small demo unless the project and budget allow a standby. Read the plan before you apply and keep using the same account, region, and Terraform state.
    ```sh
    terraform -chdir=infra init
    terraform -chdir=infra plan -out=demo.tfplan
    terraform -chdir=infra show demo.tfplan
    ```
-4. Optional RDS pre-provisioning, per the assignment. The target also creates the dependencies needed by RDS. A full apply then creates or reconciles the rest. Discard any older saved plan after this step and run the full plan again.
+4. You can start RDS before the interview. The targeted apply also creates the database's dependencies. Make a new full plan after this step.
    ```sh
    terraform -chdir=infra apply -target=aws_db_instance.history
    terraform -chdir=infra plan -out=demo.tfplan
    ```
 
-## Live sequence
+## Run the demo
 
-1. From your computer, run `terraform -chdir=infra apply demo.tfplan`. Terraform waits for two healthy targets on initial creation. Cold bootstrap installs packages and dependencies, so allow several minutes. In another terminal, open the EC2 target group and ASG activity if initialization is slow.
-2. Verify metrics inputs and use the ALB from your IP.
+1. Run `terraform -chdir=infra apply demo.tfplan` on your computer. Terraform waits for two healthy targets on the first run. Give EC2 a few minutes to install packages and start the app. If it takes longer, check the target group and Auto Scaling activity.
+2. Check that both targets are healthy, then try the app through the ALB.
    ```sh
    TARGET=$(terraform -chdir=infra output -raw target_group_arn)
    ASG=$(terraform -chdir=infra output -raw autoscaling_group)
@@ -39,23 +39,23 @@ Run from the repository root. Use AWS CLI 2.41 or later, Terraform, Python 3.11+
    curl -fsS "$URL/readyz"
    python scripts/smoke.py "$URL" --instances 2
    ```
-   If you opted into HTTPS, set `URL` to the certificate's hostname after setting up DNS. The smoke test exercises both instances, both fixtures, shared history, and a real 404 from a separate session.
-3. Open the ALB URL in the browser. Upload `samples/benign.txt` and `samples/suspicious.txt`; reopen the earlier result from history. Refresh and explain that both EC2 targets use the same RDS store.
-4. In **CloudWatch → Dashboards → phishing-demo**, show two healthy targets, Auto Scaling capacity, EC2 CPU, request count, 2xx, 3xx, and the 4xx from the test. Healthy uploads generate a POST redirect and a successful GET. Basic EC2 CPU data uses five-minute periods. Idle ALB metrics may show gaps. `RequestCount` counts requests for which the ALB could choose a target. The target and ELB error counters distinguish where the response originated. [ALB metric definitions](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html)
-5. In **CloudWatch → Logs → Log groups**, open `/demo/phishing-demo`, then a stream ending in `/app`. Find the smoke test's 404 and compare it with a 200 or 303. Logs Insights can show the same events after ingestion.
+   If you turned on HTTPS, use the certificate's hostname for `URL` after setting up DNS. The smoke test checks both servers, both sample emails, and the shared history. A separate session tries to open a scan and should get a 404.
+3. Open the ALB URL, upload `samples/benign.txt` and `samples/suspicious.txt`, then open the earlier result from history. Refresh to show that both EC2 targets use the same RDS database.
+4. In **CloudWatch → Dashboards → phishing-demo**, show two healthy targets, Auto Scaling capacity, EC2 CPU, request count, 2xx, 3xx, and the 4xx from the test. An upload produces a 303 redirect followed by a 200. Give basic EC2 CPU metrics five minutes to show up. The ALB may show gaps when idle. `RequestCount` counts requests the load balancer could route. Compare the target and ELB error counters to see where errors came from. [ALB metric definitions](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html)
+5. In **CloudWatch → Logs → Log groups**, open `/demo/phishing-demo`, then a stream ending in `/app`. Find the 404 from the smoke test and compare it with a 200 or 303. You can use the query below in Logs Insights.
    ```text
    fields @timestamp, request_id, instance, method, route, status, duration_ms, error_type
    | filter event = "request"
    | sort @timestamp desc
    | limit 30
    ```
-6. If you have time, demonstrate a single EC2 failure and recovery in the assignment environment. Use the command below only after both targets are healthy. Pick exactly one target instance from step 2; preserve the desired capacity so the ASG replaces it. While the replacement boots, continue using `/readyz` and reopen an earlier result in the same browser.
+6. If there's time, show what happens when one web server goes away. Wait for both targets to be healthy, then pick exactly one instance from step 2. Keep the desired capacity at two so Auto Scaling brings up a replacement. While it starts, check `/readyz` and reopen a result in the same browser.
    ```sh
    aws autoscaling terminate-instance-in-auto-scaling-group \
      --instance-id i-REPLACE_WITH_ONE_TARGET_ID --no-should-decrement-desired-capacity
    aws elbv2 describe-target-health --target-group-arn "$TARGET"
    ```
-   Show the new instance and return to two healthy targets. During a shared DB failure, `/readyz` would report 503 while `/healthz` would still return 200. The ALB 5xx counters separate application failures from load balancer failures. This interview sequence does not require intentionally disrupting RDS.
+   Watch for the new instance and wait until both targets are healthy again. If the database becomes unavailable, `/readyz` reports 503 while a running app still returns 200 on `/healthz`. You can explain this from the health checks without taking RDS down.
 
 ## Troubleshooting
 
@@ -69,7 +69,7 @@ Run from the repository root. Use AWS CLI 2.41 or later, Terraform, Python 3.11+
 
 ## Capture evidence
 
-Put real screenshots in `docs/evidence/` and redact account IDs, ARNs, operator IP, unrelated resource names and any personal information before publication.
+Save screenshots from the live run in `docs/evidence/`. Before sharing, remove account IDs, ARNs, your IP, unrelated resource names, and personal info.
 
 - Browser scan result and history with the synthetic sample.
 - Target group showing two healthy targets and ASG instances in distinct AZs.
@@ -77,11 +77,11 @@ Put real screenshots in `docs/evidence/` and redact account IDs, ARNs, operator 
 - CloudWatch per-instance application logs with a real request event.
 - Cleanup output and the post-destroy resource checks.
 
-A checked-in local browser screenshot is labelled separately. Cloud screenshots should come from the successful live deployment.
+The included local screenshot shows the app on a laptop. Use the live deployment for AWS screenshots.
 
 ## Destroy and verify
 
-Save the identifiers before destruction. Verify each command is running against the same account and region. The disposable DB is configured to delete without a final snapshot. Save the screenshots you need first.
+Save your screenshots and resource IDs before destroying the demo. Check that the CLI still points to the same account and region. Terraform deletes the demo database without a final snapshot.
 
 ```sh
 aws sts get-caller-identity
@@ -91,7 +91,7 @@ terraform -chdir=infra destroy
 terraform -chdir=infra state list
 ```
 
-The state list should be empty. Verify the service APIs after teardown as well. Inspect any error and distinguish an expected `NotFound` result from an authorization or region problem.
+The state list should be empty. Check AWS directly too. A `NotFound` response can be expected. If you get a permissions or region error, fix that before treating the resource as gone.
 
 ```sh
 aws elbv2 describe-load-balancers --names phishing-demo
@@ -106,4 +106,4 @@ aws s3api list-buckets --query "Buckets[?starts_with(Name, 'phishing-demo-releas
 aws ec2 describe-vpcs --filters Name=tag:Project,Values=phishing-demo --query 'Vpcs[].VpcId'
 ```
 
-The ALB and RDS queries should return their respective not-found errors; the other lists should be empty for this deployment. Check retained RDS backups and review the billing dashboard later for delayed reporting. An RDS-managed master secret is deleted when its DB instance is deleted. [RDS-managed password lifecycle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html)
+AWS should report that the ALB and RDS instance are missing. The other lists should be empty for this demo. Check for retained RDS backups and look at billing again later because usage can arrive late. RDS deletes its managed password secret when it deletes the DB instance. [RDS-managed password lifecycle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html)

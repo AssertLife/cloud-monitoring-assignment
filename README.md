@@ -1,10 +1,10 @@
 # Email phishing detector
 
-An offline Python CLI and a browser-based scanner. The AWS deployment uses two Amazon Linux EC2 instances managed by an Auto Scaling group, an Application Load Balancer, private RDS PostgreSQL, and CloudWatch.
+Give it a `.txt` or `.eml` file and it shows a risk score and what triggered it. Run it from the terminal or upload the file in the browser. The AWS setup runs the same app on two EC2 instances behind an Application Load Balancer and saves scan history in RDS PostgreSQL.
 
-## Quick start
+## Try it locally
 
-Requires Python 3.11 or later. The examples are synthetic and contain inert text, including the pretend attachment.
+Use Python 3.11 or later. The two samples use made-up email content, including the attachment.
 
 ```sh
 python3 -m app.detector samples/suspicious.txt
@@ -17,33 +17,35 @@ flask --app app.web:create_app init-db
 gunicorn --bind 127.0.0.1:8000 'app.web:create_app()'
 ```
 
-Open **http://127.0.0.1:8000**, upload both examples, and reopen a result from **Scan history**. The suspicious fixture should score **100/100** and the routine fixture **0/100**. Local history uses SQLite by default. Set `DATABASE_URL` before initializing to use PostgreSQL. CLI output is a one-off report. The web app records successful scans and retrieves their summaries.
+Open **http://127.0.0.1:8000** and upload both samples. The suspicious email should get **100/100** and the normal one should get **0/100**. Click an earlier result in **Scan history** to open it again.
+
+The web app saves scan summaries in SQLite locally. To try PostgreSQL locally, set `DATABASE_URL` before running `init-db`. The CLI prints one report per run.
 
 [Local demo screenshot](docs/local-demo.png)
 
 ```sh
 python -m unittest discover -s tests -v
 python scripts/smoke.py http://127.0.0.1:8000
-# To include the PostgreSQL integration test, supply an empty throwaway database.
+# Use an empty test database to include the PostgreSQL test.
 TEST_DATABASE_URL='postgresql://localhost/test_history' python -m unittest discover -s tests -v
 ```
 
-## How scans work
+## What the scan checks
 
-| Signal | Detection |
+| Check | What can add points |
 | --- | --- |
-| Links | Literal IP, watched suffix, shortener, internationalized domain, HTTP, credentials-like URL userinfo, displayed destination mismatch, and trusted-domain resemblance. |
-| Sender | From-domain resemblance to configured domains, internationalized domains, and differing From/Reply-To domains. |
-| Wording | Urgency, credential requests, payment changes, and embedded HTML forms. |
-| Attachments | MIME metadata, extensions, double extensions and a few file signatures. Archives are flagged without extraction. |
-| Score | Each indicator contributes once. The score is capped at 100. 25–54 prompts review and 55–100 is labelled likely phishing. |
-| History | The browser holds a random session cookie. The store keeps its hash, an ID, UTC timestamp, verdict, score, attachment count and rule summaries. The latest 20 are displayed per browser. |
+| Links | An IP address, a shortener, a domain suffix on the watchlist, HTTP, user info before the host, or a domain that resembles a trusted one. Internationalized domain names also get flagged. HTML links are also checked for a mismatch between the text and destination. |
+| Sender | A domain close to one on the trusted list, an internationalized domain name, or a Reply-To domain different from the From domain. |
+| Wording | Pressure to act fast, requests for login or payment details, or a form embedded in the email. |
+| Attachments | File extensions, double extensions such as `.pdf.exe`, and a few signatures. Archives are flagged without unpacking them. |
 
-Messages are parsed in memory, with upload size limited to 1 MiB. Original bodies, sender addresses, links and attachments are excluded from the database and request logs. Browser pages render fixed rule descriptions. The scanner never follows a URL or executes an attachment. Local SQLite files and Terraform state are ignored by Git.
+Each rule adds points once. The total stops at 100. A score of 25–54 means **Review recommended**. From 55 up, the result is **Likely phishing**.
 
-The trusted list defaults to `google.com,microsoft.com,paypal.com,apple.com`. Override it with `--trusted-domains` on the CLI or the `TRUSTED_DOMAINS` environment variable on the web app. Sender resemblance is a heuristic. An exact From-domain spoof requires trusted SPF, DKIM or DMARC results from a mail provider that this offline detector does not have. URL checks use a small static watchlist, and attachment checks are triage rather than malware analysis. A low score still warrants care. The Gmail and ElastiCache bonuses are outside this implementation.
+The upload limit is 1 MiB. The tool processes the email in memory and never follows links or runs files. The database saves the time, score, result, attachment count, and rules that fired. A random cookie lets the browser reopen its own scans. The last 20 appear in the history list. The email, sender address, and attachment contents stay out of history and request logs.
 
-## AWS architecture
+The default trusted domains are `google.com,microsoft.com,paypal.com,apple.com`. Set `--trusted-domains` for a CLI run or `TRUSTED_DOMAINS` for the web app. The scan can spot a lookalike domain. To authenticate the exact From domain you need trusted SPF, DKIM, or DMARC results from a mail provider. The attachment check also has a limited scope. It checks metadata and signatures, so a low score is a reason to keep using your judgment. Gmail and ElastiCache are optional parts of the assignment and are outside this project.
+
+## How it runs on AWS
 
 ```mermaid
 flowchart LR
@@ -59,19 +61,19 @@ flowchart LR
     B --> S
 ```
 
-**Availability.** Two targets, two Availability Zones, and an ELB-aware Auto Scaling group. `/healthz` checks the process; `/readyz` exercises the history table. A shared database fault should surface as a dependency or request error instead of forcing both application instances to be recycled. Single-AZ RDS is the low-cost default and remains a dependency with a single point of failure. `db_multi_az = true` adds a standby when supported by the assignment account and budget.
+**Availability.** Two EC2 targets run in separate Availability Zones. Auto Scaling replaces a target that fails its ALB health checks. `/healthz` checks the process. `/readyz` also checks that the app can read the history table. If RDS is down, the app can report the database error without losing both web servers to replacements. The default single-AZ RDS instance is still a single point of failure. Set `db_multi_az = true` to add a standby if the account and budget allow it.
 
-**Permissions and network.** The ALB accepts only the operator's IPv4 /32. EC2 accepts app traffic only from the ALB and has no SSH ingress. EC2 uses outbound HTTPS and public IPv4 for bootstrap, avoiding NAT gateway hourly costs. RDS is private, storage is encrypted, and the app verifies the RDS certificate and hostname. The role can read the release prefix, fetch one RDS-managed secret and publish to the application log group. The managed RDS user has database administration privileges in this demo to keep bootstrapping self-contained. For a long-running service, use a separate schema owner and a dedicated CRUD-only application role. No password is placed in Terraform, user data or Git.
+**Access.** The ALB accepts only your public IPv4 address. EC2 accepts app traffic from the ALB and has no SSH ingress. EC2 uses public IPv4 and outbound HTTPS to install packages without a NAT gateway. RDS is private and encrypted, and the app verifies the database hostname and certificate. The EC2 role can read the S3 release, fetch one RDS-managed secret, and send logs to one log group. The demo uses the managed RDS admin to set up the table. A long-running app should have a separate, limited database user. No password goes into Terraform, user data, or Git.
 
-**Web transport.** Default HTTP is restricted to the operator and is for synthetic demo messages. An issued regional ACM certificate switches the listener to HTTPS and enables a Secure cookie. The certificate's DNS name must point to the ALB. The demo uses HTTP between the ALB and instances inside the VPC.
+**HTTP and HTTPS.** The default HTTP listener is for made-up demo data. Give Terraform an issued regional ACM certificate to switch the public listener to HTTPS and set the secure cookie option. Point the certificate's DNS name at the ALB. Traffic from the ALB to the app uses HTTP inside the VPC.
 
-**Operations.** CloudWatch shows healthy targets, Auto Scaling capacity, CPU, routed requests, 2xx/3xx/4xx/5xx, p95 latency and RDS connection count. Structured logs include request ID, status, route template, duration and instance name. Bootstrap logs are shipped by the same agent once installed. Log retention is seven days. The alarms are visible in CloudWatch and have no notification destinations configured.
+**Monitoring.** CloudWatch shows target health, EC2 capacity and CPU, request counts and status codes, p95 latency, and RDS connections. Request logs show the route, status, latency, request ID, and instance. The same agent ships startup logs. Logs are kept for seven days. Check the alarms in CloudWatch during the demo.
 
-**Cost.** Use the assigned Free plan and stop if signup requires a payment method or paid upgrade. Check plan eligibility, region, credits and estimated cost before provisioning. Main cost drivers are the two instances and EBS volumes, RDS and storage, the ALB, public IPv4, secret storage and CloudWatch usage. Basic EC2 metrics, small instances, short log retention, no NAT and prompt cleanup keep the footprint small. AWS Budget alerts are informational. See [AWS Free Tier plans](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) and the [AWS Pricing Calculator](https://calculator.aws/).
+**Cost.** Use the AWS Free plan. Check the available credit, region, and estimate first. The main costs are EC2 and its disks, RDS and its storage, the ALB, public IPv4, secret storage, and CloudWatch. Two small instances, basic metrics, short log retention, and no NAT keep the setup small. Destroy it when the demo is over. [AWS Free plans](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) · [Pricing calculator](https://calculator.aws/)
 
-## Deploy for the interview
+## Run the live demo
 
-Read the [demo and cleanup runbook](docs/runbook.md). The [two-page interview guide](docs/interview-guide.pdf) covers the live sequence and design trade-offs.
+Use the [AWS runbook](docs/runbook.md) for deploy, troubleshooting, and cleanup. The [interview guide](docs/interview-guide.pdf) is a short version for the walkthrough.
 
 ```sh
 terraform -chdir=infra init
@@ -80,4 +82,4 @@ terraform -chdir=infra validate
 terraform -chdir=infra test
 ```
 
-The Terraform tests use a mocked AWS provider and the actual archive provider. Live AWS deployment is a separate check. See the [evidence checklist](docs/runbook.md#capture-evidence) for screenshots to capture from the actual AWS account.
+The Terraform tests use a mock AWS provider and build the real deployment ZIP. The [evidence checklist](docs/runbook.md#capture-evidence) covers what to capture during an AWS run.
