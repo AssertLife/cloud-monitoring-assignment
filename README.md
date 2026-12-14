@@ -1,5 +1,7 @@
 # Email phishing detector
 
+**[מדריך ההרצה בעברית](docs/runbook.md)** · [דמו במק שהוכן מראש](docs/runbook.md#prepared-mac) · [ניטור](docs/runbook.md#monitor) · [פתרון תקלות](docs/runbook.md#problems)
+
 Give it a `.txt` or `.eml` file and it shows a risk score and what triggered it. Run it from the terminal or upload the file in the browser. The AWS setup runs the same app on two EC2 instances behind an Application Load Balancer and saves scan history in RDS PostgreSQL.
 
 ## Try it locally
