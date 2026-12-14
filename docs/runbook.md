@@ -1,109 +1,437 @@
-# Deploy and demo the detector
+# מדריך הרצה בעברית · זיהוי דיוג ופריסה ב־AWS
 
-Run the commands from the project folder. Have AWS CLI 2.41 or later, Terraform, Python 3.11+, and a browser ready. If you still need an account, run `aws signup --profile assignment`. If the project already exists, run `aws login --profile assignment` and choose it in the browser. This gives the CLI a short-lived session. Terraform creates the separate role used by EC2. [AWS project signup and CLI login](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html)
+מדגימים שתי סריקות, מקימים את שכבת האפליקציה באמצעות Terraform, בודקים שני שרתים בשני אזורי זמינות ומראים את המדדים והלוגים. מסד RDS יכול להיות מוכן מראש.
 
-## Before the interview
+**בחרו מאיפה להתחיל** · לחזרה מקומית מתחילים בשלב 1. אם התשתית טרם הוכנה עוברים ל[הקמה ראשונה](#first-setup). אם יש תוכנית מוכנה מתחילים משלב 2. מריצים כל מקטע בנפרד, מתוך שורש הפרויקט.
 
-1. Check that the account is on the Free plan and has enough credit. Check that the project region allows EC2, ALB, RDS, and Secrets Manager. If signup asks for payment information or an upgrade, check with the recruiter first. [AWS signup](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html)
-2. Check which account and region the CLI is using. Copy the example settings and use your current public IPv4 with `/32`. Update it and reapply if you change networks.
-   ```sh
-   export AWS_PROFILE=assignment
-   aws configure get region
-   aws sts get-caller-identity
-   cp infra/terraform.tfvars.example infra/terraform.tfvars
-   ```
-3. Put the account ID, project region, and IP in `infra/terraform.tfvars`. Use that same region as `AWS_REGION` for the CLI commands below. Terraform checks the account ID before doing anything in AWS. Keep `db_multi_az = false` for the small demo unless the project and budget allow a standby. Read the plan before you apply and keep using the same account, region, and Terraform state.
-   ```sh
-   terraform -chdir=infra init
-   terraform -chdir=infra plan -out=demo.tfplan
-   terraform -chdir=infra show demo.tfplan
-   ```
-4. You can start RDS before the interview. The targeted apply also creates the database's dependencies. Make a new full plan after this step.
-   ```sh
-   terraform -chdir=infra apply -target=aws_db_instance.history
-   terraform -chdir=infra plan -out=demo.tfplan
-   ```
+[1. חזרה](#local) · [2. לפני ההקמה](#check) · [3. פריסה](#apply) · [4. בדיקות](#checklive) · [5. ניטור](#monitor) · [6. תקלות](#problems) · [7. סיום](#finish) · [8. נספח](#appendix)
 
-## Run the demo
+<a name="local"></a>
 
-1. Run `terraform -chdir=infra apply demo.tfplan` on your computer. Terraform waits for two healthy targets on the first run. Give EC2 a few minutes to install packages and start the app. If it takes longer, check the target group and Auto Scaling activity.
-2. Check that both targets are healthy, then try the app through the ALB.
-   ```sh
-   TARGET=$(terraform -chdir=infra output -raw target_group_arn)
-   ASG=$(terraform -chdir=infra output -raw autoscaling_group)
-   URL=$(terraform -chdir=infra output -raw demo_url)
-   aws elbv2 describe-target-health --target-group-arn "$TARGET" \
-     --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State,TargetHealth.Reason]' --output table
-   aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names "$ASG" \
-     --query 'AutoScalingGroups[0].Instances[].[InstanceId,AvailabilityZone,LifecycleState,HealthStatus]' --output table
-   curl -fsS "$URL/readyz"
-   python scripts/smoke.py "$URL" --instances 2
-   ```
-   If you turned on HTTPS, use the certificate's hostname for `URL` after setting up DNS. The smoke test checks both servers, both sample emails, and the shared history. A separate session tries to open a scan and should get a 404.
-3. Open the ALB URL, upload `samples/benign.txt` and `samples/suspicious.txt`, then open the earlier result from history. Refresh to show that both EC2 targets use the same RDS database.
-4. In **CloudWatch → Dashboards → phishing-demo**, show two healthy targets, Auto Scaling capacity, EC2 CPU, request count, 2xx, 3xx, and the 4xx from the test. An upload produces a 303 redirect followed by a 200. Give basic EC2 CPU metrics five minutes to show up. The ALB may show gaps when idle. `RequestCount` counts requests the load balancer could route. Compare the target and ELB error counters to see where errors came from. [ALB metric definitions](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html)
-5. In **CloudWatch → Logs → Log groups**, open `/demo/phishing-demo`, then a stream ending in `/app`. Find the 404 from the smoke test and compare it with a 200 or 303. You can use the query below in Logs Insights.
-   ```text
-   fields @timestamp, request_id, instance, method, route, status, duration_ms, error_type
-   | filter event = "request"
-   | sort @timestamp desc
-   | limit 30
-   ```
-6. If there's time, show what happens when one web server goes away. Wait for both targets to be healthy, then pick exactly one instance from step 2. Keep the desired capacity at two so Auto Scaling brings up a replacement. While it starts, check `/readyz` and reopen a result in the same browser.
-   ```sh
-   aws autoscaling terminate-instance-in-auto-scaling-group \
-     --instance-id i-REPLACE_WITH_ONE_TARGET_ID --no-should-decrement-desired-capacity
-   aws elbv2 describe-target-health --target-group-arn "$TARGET"
-   ```
-   Watch for the new instance and wait until both targets are healthy again. If the database becomes unavailable, `/readyz` reports 503 while a running app still returns 200 on `/healthz`. You can explain this from the health checks without taking RDS down.
+## 1. חזרה מקומית בשש דקות
 
-## Troubleshooting
+מעלים שתי דוגמאות, מסבירים את הציון ופותחים תוצאה קודמת. כל החזרה מתבצעת על המחשב.
 
-| Observation | Check |
-| --- | --- |
-| Browser times out | Verify the current public IPv4 /32, ALB listener port, and public subnet route. |
-| Target is unhealthy | Read the ALB reason code and ASG activity. Use the `/bootstrap` stream. If the log agent failed to install, check EC2 system log or `aws ec2 get-console-output --latest --instance-id ...`. |
-| `/healthz` is healthy and `/readyz` is unavailable | Check the RDS status/events, database security groups and RDS certificate settings. Inspect the request error type and bootstrap logs. |
-| ALB 5xx grows | Look for target health, deregistration, networking, timeouts or response issues. Target 5xx with a ready target points toward the application or one of its dependencies. |
-| CPU or p95 rises | Compare request volume, maximum versus mean CPU, and RDS connections. Check T3 CPU credits per instance. Measure before adding workers, enabling pooling, or choosing a larger instance. |
+הקבצים לתרגול הם [הודעה רגילה](../samples/benign.txt) ו[הודעה חשודה](../samples/suspicious.txt). אין להשתמש בהודעות אישיות.
 
-## Capture evidence
+### מכינים את הסביבה המקומית
 
-Save screenshots from the live run in `docs/evidence/`. Before sharing, remove account IDs, ARNs, your IP, unrelated resource names, and personal info.
-
-- Browser scan result and history with the synthetic sample.
-- Target group showing two healthy targets and ASG instances in distinct AZs.
-- Dashboard showing request and error counters with their observed time range.
-- CloudWatch per-instance application logs with a real request event.
-- Cleanup output and the post-destroy resource checks.
-
-The included local screenshot shows the app on a laptop. Use the live deployment for AWS screenshots.
-
-## Destroy and verify
-
-Save your screenshots and resource IDs before destroying the demo. Check that the CLI still points to the same account and region. Terraform deletes the demo database without a final snapshot.
+כל הפקודות מתחילות בשורש המאגר. דרושים Python 3.11 ומעלה, Terraform בגרסה תואמת לקובץ `infra/versions.tf` ו־AWS CLI v2 עם תמיכה ב־`aws login`. מפעילים את הסביבה הווירטואלית בכל מסוף שבו מריצים פקודות Python.
 
 ```sh
-aws sts get-caller-identity
-terraform -chdir=infra output -json > /tmp/phishing-demo-identifiers.json
-terraform -chdir=infra plan -destroy
-terraform -chdir=infra destroy
-terraform -chdir=infra state list
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-The state list should be empty. Check AWS directly too. A `NotFound` response can be expected. If you get a permissions or region error, fix that before treating the resource as gone.
+### מריצים את הגלאי
 
 ```sh
+python -m app.detector samples/benign.txt
+python -m app.detector samples/suspicious.txt
+```
+
+| קובץ | תוצאה צפויה | מה מראים |
+| --- | --- | --- |
+| `benign.txt` | `Low risk · 0/100` | הדוגמה התקינה אינה מפעילה כללים. |
+| `suspicious.txt` | `Likely phishing · 100/100` | דומיין מתחזה, יעד קישור שונה וסיומת כפולה. |
+
+כל כלל מוסיף ניקוד פעם אחת, עד 100. ציונים 25 עד 54 דורשים בדיקה, ומ־55 התוצאה חשודה מאוד. הציון הוא הערכת סיכון. הסורק קורא את ההודעה בלי לפתוח קישורים או להריץ קבצים.
+
+### מציגים את האתר וההיסטוריה
+
+במסוף שבו הופעלה הסביבה הווירטואלית מפעילים שרת מקומי עם SQLite. משאירים את המסוף פתוח.
+
+```sh
+unset DATABASE_URL DB_SECRET_ARN TEST_DATABASE_URL SECURE_COOKIE
+export SQLITE_PATH="$PWD/history.sqlite3"
+flask --app app.web:create_app init-db
+gunicorn --bind 127.0.0.1:8000 'app.web:create_app()'
+```
+
+במסוף השני, משורש הפרויקט, בודקים את השרת ופותחים את הכתובת המקומית בדפדפן.
+
+```sh
+source .venv/bin/activate
+curl -fsS --max-time 5 http://127.0.0.1:8000/readyz
+python scripts/smoke.py http://127.0.0.1:8000
+```
+
+בדפדפן בוחרים `Email file`, מעלים כל דוגמה בנפרד ולוחצים `Run scan`. ב־`Scan history` פותחים שוב את הראשונה. לסקריפט ולדפדפן יש עוגיות נפרדות ולכן מריצים גם ידנית.
+
+> **בהדגמה** · במחשב ההיסטוריה נשמרת ב־SQLite. בענן שני השרתים משתמשים באותה טבלה ב־PostgreSQL, כך שאפשר לפתוח תוצאה גם אם הבקשה הבאה מגיעה לשרת אחר.
+
+<a name="check"></a>
+
+## 2. בדיקה לפני ההקמה
+
+מריצים ברשת של הראיון, סמוך לתחילת הדמו. פותחים שני חלונות מסוף בשורש הפרויקט. אם עדיין אין סביבה וירטואלית, מכינים אותה לפי [שלב 1](#local).
+
+במסוף אחד מפעילים את הפריסה ובשני קוראים את מצב השרתים. כל חלון מקבל משתנים משלו. אם פתחתם חלון חדש אחרי ההקמה, מריצים בו שוב את שלב ההזדהות ואת שליפת הכתובת בשלב 4.
+
+### בודקים את החשבון ואת אזור העבודה
+
+```sh
+source .venv/bin/activate
+export AWS_PROFILE=assignment AWS_REGION=eu-north-1
+export AWS_DEFAULT_REGION="$AWS_REGION" AWS_PAGER=""
+umask 077
+```
+
+אמתו בפרטיות את מזהה החשבון המלא מול `infra/terraform.tfvars`. ארבע הספרות האחרונות הן תזכורת לצורך תצוגה מצומצמת בלבד.
+
+```sh
+echo "$AWS_PROFILE  $AWS_REGION"
+aws sts get-caller-identity --query Account --output text | tail -c 5
+```
+
+מצפים לפרופיל `assignment` ולאזור `eu-north-1`. משווים את ארבע הספרות האחרונות לחשבון המטלה. אם הן שונות, עוצרים לפני כל שינוי.
+
+> **אם פג תוקף החיבור** · במקרה של `ExpiredToken` נכנסים שוב לחשבון המטלה דרך הדפדפן. אם AWS מבקש להגדיר כלי AI, אין בהם צורך לדמו.
+
+```sh
+aws login --profile assignment --region eu-north-1
+aws sts get-caller-identity --query Account --output text | tail -c 5
+```
+
+### בודקים את המצב ואת מסד הנתונים
+
+אם התיקייה עדיין לא אותחלה מריצים `terraform -chdir=infra init` עם קובץ הנעילה של הפרויקט.
+
+```sh
+terraform -chdir=infra validate
+terraform -chdir=infra state list | grep -c '^aws_'
+aws rds describe-db-instances --db-instance-identifier phishing-demo \
+  --query 'DBInstances[0].[DBInstanceStatus,PubliclyAccessible]' \
+  --output text
+```
+
+בדמו עם מסד שהוכן מראש מצפים ל־`available` ול־`False`. מספר המשאבים תלוי במה שנשמר מההקמה הקודמת. לסביבה חדשה בלבד ראו את הנספח.
+
+### קוראים את התוכנית ששמרנו
+
+```sh
+terraform -chdir=infra show -no-color demo.tfplan |
+  grep -E 'must be replaced|^Plan:|^No changes'
+```
+
+אם התוכנית חסרה, עברו על ה־state והקלטים והפיקו תוכנית עדכנית כמתואר [בנספח](#first-setup). אין לדרוס `terraform.tfvars` או ליצור RDS מחדש בסביבה שכבר הוכנה.
+
+הסינון מציג תקציר. את מלוא התוכנית בוחנים לפני הביצוע באמצעות `terraform -chdir=infra show demo.tfplan`. ליציאה מתצוגה מדופדפת לוחצים `q`.
+
+> **תיקיית עבודה יחידה** · משתמשים באותו חשבון, אזור, backend ו־workspace שבהם הוקמה הסביבה. קובץ מצב מקומי במחשב אחר אינו מסתנכרן אוטומטית. אין לדרוס הגדרות קיימות.
+
+<a name="apply"></a>
+
+## 3. פריסה חיה מול המראיינים
+
+עוברים על השינויים בקול, מפעילים את התוכנית פעם אחת ומנצלים את זמן האתחול להסבר הארכיטקטורה.
+
+> לפני שמפעילים `apply` בודקים שפקודת `plan` הצליחה, שב־`infra` נמצא ה־state הנכון ושהקובץ השמור עדכני. תוכנית שהופקה במחשב אחר או לפני שינוי מצב אינה מתאימה להרצה אוטומטית.
+
+שומרים חומר רגיש מחוץ ל־Git, כולל `*.tfstate*`, `*.tfvars`, `*.tfplan` וקובצי גישה. עובדים עם עותק מצב פעיל אחד. אין להציג את תוכן קובץ המצב בשיתוף מסך.
+
+### מה עומד להשתנות
+
+בודקים אילו משאבים ייווצרו, ישתנו, יוחלפו או יימחקו. בהקמה מחדש ייתכן ש־`aws_s3_object.app` יוחלף בגלל שינוי בגיבוב הקובץ. בודקים את פרטי ההחלפה ואת שימור מסד הנתונים והדלי. ספירת המשאבים משתנה בין הרצות.
+
+> **גישה לדמו** · גרסת הקוד במאגר מקבלת כתובת IPv4 אחת עם `/32`. אם החלפתם רשת, השוו את כתובת ה־IPv4 הציבורית לערך `operator_cidr` ב־`infra/terraform.tfvars`. במקרה של שינוי עדכנו את הערך עם `/32`, הפיקו תוכנית חדשה ובדקו אותה לפני הפעלה. HTTP אינו מוצפן. משתמשים רק בדוגמאות מלאכותיות.
+
+### רק בזמן ההדגמה
+
+פקודת `apply` עם תוכנית שמורה מתחילה מיד, בלי להמתין להקלדת `yes`. מריצים רק אחרי בדיקת התוכנית ואימות החשבון.
+
+```sh
+terraform -chdir=infra apply demo.tfplan
+```
+
+`Still creating...` הוא מצב רגיל. מוגדרת המתנה של עד 15 דקות לקיבולת של קבוצת השרתים. זהו זמן ההמתנה לקבוצה בלבד. משאירים את הפקודה פועלת וממשיכים לדבר.
+
+### מסבירים בזמן ההמתנה
+
+`Browser → ALB:80 → EC2:8000 (two AZs) → RDS:5432`
+
+כלל הגישה ליישום מאפשר תעבורה מקבוצת האבטחה של המאזן. המסד מקבל תעבורה מקבוצת היישום. תפקיד השרת מורשה לקרוא את קובץ ההפצה ואת הסוד של RDS ולשלוח לוגים. אין SSH פתוח לשרתים.
+
+המאזן מקבל את הבקשה. קבוצת Auto Scaling שואפת לשני שרתים בשני אזורי זמינות. השרתים מורידים חבילה פרטית מ־S3, בודקים את הגיבוב, מפעילים את האפליקציה ושולחים לוגים ל־CloudWatch.
+
+> **בהדגמה** · אני מפריד בין בריאות התהליך לבין זמינות מסד הנתונים. אם מסד משותף נופל, החלפת שני השרתים לא תפתור את התקלה. בסביבת הדמו המסד הוא נקודת כשל יחידה.
+
+> **נקודת מעבר** · רק אחרי `Apply complete!` שולפים כתובת ויעדים חדשים. במקרה של שגיאה עוברים לשלב 6.
+
+<a name="checklive"></a>
+
+## 4. בודקים את הפריסה החדשה
+
+הכתובת הישנה עלולה להישאר בפלט גם אחרי פירוק חלקי. משתמשים רק בערכים שהתקבלו אחרי סיום הפריסה.
+
+### שולפים את הכתובת ומאמתים מול AWS
+
+```sh
+unset URL TARGET ASG
+URL=$(terraform -chdir=infra output -raw demo_url)
+TARGET=$(terraform -chdir=infra output -raw target_group_arn)
+ASG=$(terraform -chdir=infra output -raw autoscaling_group)
+DNS=$(aws elbv2 describe-load-balancers --names phishing-demo \
+  --query 'LoadBalancers[0].DNSName' --output text)
+echo "$URL"
+echo "http://$DNS"
+test -n "$DNS" && test "$URL" = "http://$DNS" && echo 'URL OK'
+```
+
+בדמו HTTP שתי הכתובות חייבות להיות זהות ומלאות. אם חסר `URL OK` או שהכתובת אינה תקינה עוצרים. במסוף חדש טוענים שוב את הסביבה ואת המשתנים. עם HTTPS משתמשים בשם ה־DNS של התעודה.
+
+### מוודאים ששני היעדים בריאים
+
+```sh
+aws elbv2 describe-target-health --target-group-arn "$TARGET" \
+  --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State,
+    TargetHealth.Reason]' --output table
+aws autoscaling describe-auto-scaling-groups \
+  --auto-scaling-group-names "$ASG" \
+  --query 'AutoScalingGroups[0].Instances[].[InstanceId,AvailabilityZone,
+    LifecycleState,HealthStatus]' --output table
+```
+
+מצפים לשני יעדים במצב `healthy` ולשני שרתים במצב `InService` בשני אזורי זמינות שונים. אם מופיע `initial` ממתינים ובודקים שוב.
+
+### בודקים את השירות דרך המאזן
+
+```sh
+curl -4sS --max-time 10 "$URL/healthz"
+curl -4sS --connect-timeout 5 --max-time 12 \
+  -w '\nHTTP %{http_code}\n' "$URL/readyz"
+```
+
+ממשיכים רק אחרי `HTTP 200` עם `ready` ו־`history: available`.
+
+```sh
+python scripts/smoke.py "$URL" --instances 2
+```
+
+פותחים את `$URL` בדפדפן. במק אפשר להריץ `open "$URL"`.
+
+מצפים לשני שמות שרת שונים, שתי תוצאות והיסטוריה תקינה. ה־404 האחרון צפוי כי הבדיקה משתמשת בעוגייה אחרת. בדפדפן מדגימים שוב את שתי הדוגמאות וחוזרים לתוצאה הראשונה.
+
+<a name="monitor"></a>
+
+## 5. מה מראים ב־CloudWatch
+
+בוחרים את אזור הפריסה, פותחים את לוח המחוונים ומצמצמים את טווח הזמן להרצה הנוכחית. הלוגים מהחזרה הקודמת עדיין קיימים.
+
+### שישה גרפים ושאלה אחת לכל גרף
+
+פותחים את `CloudWatch → Dashboards → phishing-demo`. אחרי כמה סריקות מרעננים את הלוח. ייתכן עיכוב בקליטת הנתונים, במיוחד במדד CPU בסיסי שנמדד במרווחי חמש דקות.
+
+| מה בודקים | מה מצפים לראות |
+| --- | --- |
+| בריאות וקיבולת | `HealthyHostCount` ו־`GroupInServiceInstances` אמורים להתכנס ל־2 מול קיבולת רצויה 2. |
+| עומס המעבד | משווים ממוצע למקסימום כדי לזהות שרת עמוס יותר. |
+| בקשות והצלחות | `RequestCount` סופר בקשות שהמאזן הצליח לנתב. העלאה מפיקה `303` ולאחריה בקשת `200`. |
+| מקור השגיאות | `Target 4XX/5XX` מהיישום לעומת `ELB 4XX/5XX` מהמאזן. הבדיקה שלנו יוצרת `Target 404` מכוון. |
+| זמן תגובה | `p95` משקף את סף הזמן שעד אליו התקבלו כ־95% מהתגובות במדגם. |
+| המסד | בודקים `DatabaseConnections` לאורך זמן לצד כמות הבקשות וזמן התגובה. |
+
+### לוקחים בקשה אחת ומראים את הלוג שלה
+
+בוחרים `CloudWatch → Logs → Log groups → /demo/phishing-demo`. פותחים זרם עדכני שמסתיים ב־`/app` ומחפשים `404` ליד `303` ו־`200`. לוגי ההפעלה נמצאים ב־`/bootstrap`.
+
+```sh
+aws logs tail /demo/phishing-demo --since 10m --format short \
+  --filter-pattern '{ $.event = "request" }' | tail -n 8
+```
+
+חלופה ב־Logs Insights לאחר בחירת קבוצת הלוגים וטווח הזמן המתאים
+
+```text
+fields @timestamp, request_id, instance, method, route, status, duration_ms, error_type
+| filter event = "request"
+| sort @timestamp desc
+| limit 30
+```
+
+### איך יודעים מתי להתערב
+
+שלוש התראות מוגדרות בקוד. הראשונה נבדקת בשתי דקות רצופות עם פחות משני יעדים בריאים. שתי האחרות סופרות בנפרד שגיאות 5xx מהמאזן ומהאפליקציה, בסף של שלוש שגיאות בדקה. בזמן האתחול בודקים גם את שעת המדידה והסיבה למצב ההתראה.
+
+> **בהדגמה** · הגרף מראה את תדירות השגיאות לאורך זמן. הלוג מזהה איזו בקשה הגיעה לאיזה שרת ומה קרה לה. כאן ה־404 צפוי כי ניסיתי לקרוא תוצאה מסשן אחר.
+
+בזמן ההרצה אפשר לבדוק גם את מצב ההתראות בפועל.
+
+```sh
+aws cloudwatch describe-alarms --alarm-name-prefix phishing-demo- \
+  --query 'MetricAlarms[].[AlarmName,StateValue,StateUpdatedTimestamp]' \
+  --output table
+```
+
+<a name="problems"></a>
+
+## 6. אם ההרצה נעצרת
+
+קודם מזהים באיזה שלב נעצרנו. שומרים את הודעת השגיאה הראשונה ואת שם המשאב. לא מפעילים שתי פעולות Terraform במקביל.
+
+### מה הסימן הראשון
+
+| מה מופיע | הצעד הבא |
+| --- | --- |
+| `ExpiredToken` או פקיעת התחברות | חוזרים לכניסה בשלב 2 ובודקים זהות. ב־`AccessDenied` בודקים את הפעולה שנחסמה ואת ההרשאה. לא מרחיבים הרשאות אוטומטית. |
+| `No state file` או שם תפוס | בודקים תיקייה, חשבון, אזור, backend ו־workspace. עוצרים אם מצב הסביבה חסר. אין לשחזר עותק ישן מעל הקובץ הנוכחי. |
+| `Error acquiring the state lock` | בודקים אם יש הרצה אחרת וממתינים לסיומה. לא עוקפים נעילה. בשגיאת שמירת state עוצרים ושומרים כל קובץ שחזור. |
+| `Still creating...` | בודקים את הפעילות במסוף שני. אם ה־ASG לא יכול להשתמש ב־Service-linked role, בודקים את קיומו ואת קשר האמון ומאפשרים זמן להפצה. |
+| `unhealthy` או `initial` ממושך | בודקים סיבת כשל ב־Target Group, נתיב `/healthz`, פורט 8000 ולוג `/bootstrap`. אם הסוכן לא עלה, קוראים EC2 System Log. |
+| `HTTP 000` או שגיאת DNS | בודקים כתובת חדשה, HTTP בפורט 80, נתיב ציבורי וכלל כניסה. אם עוברים לנקודה חמה, יש לבדוק שוב את כתובת המקור כמתואר בשלב 3. |
+| `502` או `503` | בודקים יעדים ולוגים. אם `/healthz` מחזיר 200 אבל `/readyz` מדווח על היסטוריה לא זמינה, בודקים RDS, הרשאות הסוד, תקשורת 5432 ותעודת TLS. |
+
+### בזמן המתנה, במסוף שני עם אותו פרופיל
+
+```sh
+aws autoscaling describe-scaling-activities \
+  --auto-scaling-group-name phishing-demo --max-items 3 \
+  --query 'Activities[].[StatusCode,Description,StatusMessage]' \
+  --output table
+```
+
+לפני יצירת הקבוצה ייתכן שעדיין אין פעילות. אם היישום מתעכב מציגים את הגלאי המקומי ומסבירים מה נבדק ברקע.
+
+### רק אחרי כשל שהסתיים וטיפול בגורם
+
+```sh
+terraform -chdir=infra state list
+terraform -chdir=infra plan -out=retry.tfplan
+terraform -chdir=infra show retry.tfplan
+```
+
+> **פריסה חלקית או תוכנית שהתיישנה** · ייתכן שחלק מהמשאבים כבר נוצרו. בודקים את התוכנית החדשה ואת שימור RDS. רק אם הכול צפוי מריצים `terraform -chdir=infra apply retry.tfplan`. אין להפעיל שוב את התוכנית הישנה.
+
+בכשל זמינות, בודקים את סיבת הכשל ב־Target Group. כאשר הפלט של Terraform אינו מעודכן אפשר לאתר את הקבוצה לפי השם רק לאחר יצירתה. אם אין קבוצה, בודקים את השגיאה המקורית ואת פעילות ה־ASG.
+
+```sh
+TARGET=$(aws elbv2 describe-target-groups --names phishing-demo \
+  --query 'TargetGroups[0].TargetGroupArn' --output text)
+aws elbv2 describe-target-health --target-group-arn "$TARGET" \
+  --query 'TargetHealthDescriptions[].[Target.Id,TargetHealth.State,TargetHealth.Reason]' \
+  --output table
+```
+
+אם גרף `5XX` עולה, מפרידים בין תקלות המאזן לתקלות היעדים. שגיאה שמקורה במאזן יכולה להצביע על חיבור שנקטע או על חריגה מזמן ההמתנה. בשגיאה שמקורה בשרת בודקים את הלוג של הבקשה ואת השירותים שהיישום תלוי בהם. אם זמן התגובה גדל, משווים עומס, CPU ממוצע ומרבי וחיבורי DB לפני שינוי מספר התהליכים או גודל השרתים. בשרתי T3 בודקים גם את מדד `CPUCreditBalance` לכל שרת. לוגי האפליקציה נשמרים שבעה ימים.
+
+> לא מפעילים `destroy` כדי לפתור תקלה. אם הדמו מתעכב, חוזרים לחזרה המקומית ומבהירים שמדובר ב־SQLite.
+
+<a name="finish"></a>
+
+## 7. שומרים ראיות ומנקים
+
+הפעולות שמשביתות את הדמו מופרדות מהחזרה. שומרים את מה שצריך להציג לפני סיום ההרצה.
+
+<a name="capture-evidence"></a>
+
+### שומרים ראיות
+
+שומרים ב־`docs/evidence/` צילום תוצאה והיסטוריה, שני יעדים בריאים בשני אזורים, גרפים עם טווח זמן ולוג מייצג. לפני שיתוף מסתירים מזהי חשבון ומשאבים, כתובות, אסימונים ומידע אישי.
+
+> **החלפת שרת היא בדיקה אופציונלית** · אם התבקשת ויש זמן, בודקים ששני היעדים בריאים. בוחרים שרת דמו אחד בלבד, שומרים קיבולת רצויה 2 ועוקבים אחרי ההחלפה. בודקים מוכנות ואת ההיסטוריה עד ששני היעדים בריאים שוב. אין צורך להפיל את המסד.
+
+רק אם אושרה הדגמת כשל, מחליפים את מזהה הדוגמה במזהה של יעד אחד מהקבוצה שבדקתם. הפעולה מסיימת שרת פעיל.
+
+```sh
+aws autoscaling terminate-instance-in-auto-scaling-group \
+  --instance-id i-REPLACE_WITH_ONE_CONFIRMED_DEMO_INSTANCE \
+  --no-should-decrement-desired-capacity
+```
+
+בהדגמה של החלפה משווים שוב את המזהים באזור `Target groups`. מצפים שמזהה שרת אחד יתחלף ושני היעדים יהיו במצב `healthy`. במהלך ההחלפה מציגים את `/readyz` ואת ההיסטוריה מאותו דפדפן.
+
+### אחרי הראיון בלבד, מתכננים מחיקה
+
+> **אזהרה • המחיקה כוללת את המסד** · הגדרות הדמו מדלגות על צילום סופי ומוחקות גיבויים אוטומטיים של RDS. אם יש מידע שצריך לשמור עוצרים לפני המחיקה. בודקים שהחשבון, האזור וכל המשאבים בתוכנית שייכים למטלה בלבד.
+
+```sh
+aws sts get-caller-identity --query Account --output text | tail -c 5
+echo "$AWS_REGION"
+terraform -chdir=infra state list
+terraform -chdir=infra plan -destroy
+```
+
+רושמים מזהים נחוצים באופן פרטי, כולל שם הדלי וה־VPC. לא מפרסמים את תוכן ה־state. רק לאחר בדיקה מפורשת של תוכנית ההסרה, וכשאפשר לוותר על הסביבה כולה, מריצים את הפקודה הבאה בנפרד. בודקים שוב את התוכנית לפני אישור המחיקה.
+
+```sh
+terraform -chdir=infra destroy
+```
+
+### מאמתים את הניקוי
+
+```sh
+terraform -chdir=infra state list
 aws elbv2 describe-load-balancers --names phishing-demo
-aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names phishing-demo
 aws rds describe-db-instances --db-instance-identifier phishing-demo
+aws autoscaling describe-auto-scaling-groups \
+  --auto-scaling-group-names phishing-demo
+```
+
+מצפים למצב ריק, להיעדר ALB ו־RDS ולרשימת קבוצות ריקה. `AccessDenied` או חיבור שפג אינם הוכחה למחיקה. בנספח בודקים שרידים נוספים. שומרים גם את תוצאת האימות.
+
+<a name="appendix"></a>
+
+## 8. בדיקות סיום והתקנה נקייה
+
+סעיף א׳ משלים את בדיקת הניקוי. סעיף ב׳ מיועד לסביבה חדשה בלבד.
+
+### בדיקות נוספות אחרי הניקוי
+
+```sh
 aws ec2 describe-instances --filters Name=tag:Project,Values=phishing-demo \
-  Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId'
+  Name=instance-state-name,Values=pending,running,stopping,stopped \
+  --query 'Reservations[].Instances[].InstanceId'
 aws logs describe-log-groups --log-group-name-prefix /demo/phishing-demo
 aws cloudwatch list-dashboards --dashboard-name-prefix phishing-demo
 aws cloudwatch describe-alarms --alarm-name-prefix phishing-demo
-aws s3api list-buckets --query "Buckets[?starts_with(Name, 'phishing-demo-releases-')].Name"
-aws ec2 describe-vpcs --filters Name=tag:Project,Values=phishing-demo --query 'Vpcs[].VpcId'
+aws s3api list-buckets \
+  --query "Buckets[?starts_with(Name, 'phishing-demo-releases-')].Name"
+aws ec2 describe-vpcs --filters Name=tag:Project,Values=phishing-demo \
+  --query 'Vpcs[].VpcId'
 ```
 
-AWS should report that the ALB and RDS instance are missing. The other lists should be empty for this demo. Check for retained RDS backups and look at billing again later because usage can arrive late. RDS deletes its managed password secret when it deletes the DB instance. [RDS-managed password lifecycle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html)
+מצפים שלא יישארו משאבי דמו פעילים. בודקים גם גיבויי RDS, כתובות ציבוריות, דיסקים וחיובים לאחר עדכון הנתונים. אם חלק מהמשאבים נשארו, מבררים בעלות לפני כל פעולה נוספת.
+
+<a name="first-setup"></a>
+
+### הקמה ראשונה בסביבה ריקה
+
+דרושים חשבון פעיל, אזור המאפשר את שירותי המטלה, AWS CLI v2 ו־Terraform. אם כבר קיים חשבון נכנסים באמצעות `aws login --profile assignment --region eu-north-1` ובוחרים את הפרויקט המתאים. בחשבון אחר מחליפים את שם הפרופיל ואת האזור בכל הפקודות. מבצעים את בדיקת הזהות משלב 2. בחשבון חדש פועלים לפי [הנחיות AWS](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html).
+
+> **הכנה חד־פעמית** · אין להעתיק קובץ דוגמה אל הגדרות קיימות. לצורך המטלה בוחרים Free plan ומוודאים יתרת קרדיט, זמינות של EC2, ALB, RDS ו־Secrets Manager ותקציב מתאים. אם נדרשת הוספת אמצעי תשלום או מעבר למסלול בתשלום, עוצרים ומבררים עם צוות הגיוס.
+
+משורש הפרויקט מגדירים את פרופיל החשבון ואת האזור שנבחר. משתמשים בקובץ הדוגמה רק אם אין קובץ הגדרות. אחרי ההעתקה פותחים את הקובץ וממלאים את מזהה החשבון, את אותו אזור שבחרנו ב־`AWS_REGION` ואת כתובת ה־IPv4 הציבורית הנוכחית עם `/32`. לדמו מצומצם משאירים `db_multi_az = false`. אין להעלות קובצי state, תוכנית, סודות או הגדרות אישיות ל־Git.
+
+```sh
+test -e infra/terraform.tfvars ||
+  cp -n infra/terraform.tfvars.example infra/terraform.tfvars
+```
+
+רק אחרי מילוי הקובץ ובדיקת החשבון ממשיכים לאתחול.
+
+```sh
+terraform -chdir=infra init
+terraform -chdir=infra validate
+```
+
+אם מקימים את RDS מראש, סוקרים את השינוי והתלויות לפני אישור. מחכים שיהיה זמין, ואז מפיקים תוכנית מלאה חדשה. אם לא מקימים את המסד מראש מדלגים על הפקודה הממוקדת.
+
+> **פקודה שיוצרת תשתית.** מריצים רק אם מסד הנתונים לא הוקם ועדיין נדרשת הקמה מוקדמת.
+
+```sh
+terraform -chdir=infra apply -target=aws_db_instance.history
+```
+
+```sh
+terraform -chdir=infra plan -out=demo.tfplan
+terraform -chdir=infra show demo.tfplan
+```
+
+סוקרים את התוכנית וחוזרים לשלב ההקמה בזמן הדמו. כל שינוי בקוד, בהגדרות, במסד או בקבצי האפליקציה מחייב בחינה מחדש של התוכנית.
+
+בבדיקות פיתוח אפשר להריץ `terraform -chdir=infra fmt -check -recursive` ו־`terraform -chdir=infra test`. הבדיקות משתמשות בספק AWS מדומה ובונות את קובץ ה־ZIP האמיתי. מבצעים אותן לפני שמכינים את התוכנית הסופית.
+
+### מסמכי עזר
+
+[כניסה דרך AWS CLI](https://docs.aws.amazon.com/cli/latest/reference/login/) · [יישום תוכנית שמורה](https://developer.hashicorp.com/terraform/cli/commands/apply) · [עבודה עם יעדים חלקיים](https://developer.hashicorp.com/terraform/tutorials/state/resource-targeting) · [מדדי מאזן](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html) · [בריאות היעדים](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/check-target-health.html) · [ניקוי ב־Terraform](https://developer.hashicorp.com/terraform/cli/commands/destroy)
